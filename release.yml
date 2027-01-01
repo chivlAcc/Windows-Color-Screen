@@ -1,0 +1,68 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            os: windows-latest
+          - arch: arm64
+            os: windows-11-arm
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Compile
+        shell: cmd
+        run: |
+          pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer" || exit /b 1
+          for /f "usebackq delims=" %%i in (`vswhere.exe -latest -products * -find VC\Auxiliary\Build\vcvarsall.bat`) do set "VCVARS=%%i"
+          popd
+          if not defined VCVARS (
+            echo vcvarsall.bat not found
+            exit /b 1
+          )
+          call "%VCVARS%" ${{ matrix.arch }} || exit /b 1
+          if not exist dist (mkdir dist || exit /b 1)
+          cl /nologo /O1 /GS- /Fo"%TEMP%\color.obj" color.c /link /NODEFAULTLIB /ENTRY:Entry /SUBSYSTEM:WINDOWS /STACK:65536,4096 /OPT:REF /OPT:ICF /OUT:"dist\color-${{ matrix.arch }}.exe" kernel32.lib user32.lib gdi32.lib || exit /b 1
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: color-${{ matrix.arch }}
+          path: dist/color-${{ matrix.arch }}.exe
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: dist/*.exe
